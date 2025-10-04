@@ -279,7 +279,6 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
                     "archive_path": str(camera_roll_archive_path)
                 }
                 skipped_duplicates += 1
-                print(f"Skipping duplicate (in camera roll): {Path(filename).name}")
                 break
 
         if is_duplicate:
@@ -394,8 +393,6 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
                 "skipped": False
             }
             log_fp.write(json.dumps(log_entry) + '\n')
-
-            # print(f"Extracted: {dest_file}")
         except Exception as e:
             print(f"Error copying {source_file}: {e}")
 
