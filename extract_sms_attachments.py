@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Extract SMS attachments from an iOS backup."""
 
+import hashlib
 import os
 import random
 import re
 import shutil
 import sqlite3
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
@@ -74,6 +76,54 @@ def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[s
     return None
 
 
+def find_camera_roll_duplicate(manifest_db: str, filename: str, attachment_path: Path) -> Optional[Path]:
+    """Check if a file with the same name exists in CameraRollDomain/Media."""
+    conn = sqlite3.connect(manifest_db)
+    cursor = conn.cursor()
+
+    # Extract just the filename without path
+    base_filename = Path(filename).name
+
+    cursor.execute("""
+        SELECT fileID, relativePath
+        FROM Files
+        WHERE domain = 'CameraRollDomain'
+            AND relativePath LIKE '%' || ?
+    """, (base_filename,))
+
+    results = cursor.fetchall()
+    conn.close()
+
+    for file_id, rel_path in results:
+        # Check if the filename matches
+        if Path(rel_path).name == base_filename:
+            camera_file_path = f"{file_id[:2]}/{file_id}"
+            return Path(camera_file_path)
+
+    return None
+
+
+def files_are_identical(path1: Path, path2: Path) -> bool:
+    """Check if two files are identical by comparing size and checksums."""
+    # First check if both files exist
+    if not path1.exists() or not path2.exists():
+        return False
+
+    # Quick check: compare file sizes
+    if path1.stat().st_size != path2.stat().st_size:
+        return False
+
+    # Compare checksums (SHA256)
+    def get_checksum(filepath: Path) -> str:
+        sha256 = hashlib.sha256()
+        with open(filepath, 'rb') as f:
+            while chunk := f.read(8192):
+                sha256.update(chunk)
+        return sha256.hexdigest()
+
+    return get_checksum(path1) == get_checksum(path2)
+
+
 def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional[int] = None):
     """Extract SMS attachments from iOS backup."""
     archive_path = Path(archive_dir)
@@ -115,6 +165,7 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
     print(f"Found {len(attachments)} attachments to extract")
 
     extracted = 0
+    skipped_duplicates = 0
     for row_id, filename, created_date, phone_number in attachments:
         # Remove the ~/ prefix from filename
         relative_path = filename.replace("~/", "")
@@ -129,6 +180,15 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         if not source_file.exists():
             print(f"File not found: {source_file}")
             continue
+
+        # Check if this file exists in camera roll
+        camera_roll_path = find_camera_roll_duplicate(str(manifest_db), filename, source_file)
+        if camera_roll_path:
+            camera_roll_file = archive_path / camera_roll_path
+            if files_are_identical(source_file, camera_roll_file):
+                skipped_duplicates += 1
+                print(f"Skipping duplicate (in camera roll): {Path(filename).name}")
+                continue
 
         # Convert timestamp to datetime
         dt = ios_timestamp_to_datetime(created_date)
@@ -168,6 +228,7 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
             print(f"Error copying {source_file}: {e}")
 
     print(f"\nExtracted {extracted}/{len(attachments)} attachments to {output_path}")
+    print(f"Skipped {skipped_duplicates} duplicates found in camera roll", file=sys.stderr)
 
 
 if __name__ == "__main__":
