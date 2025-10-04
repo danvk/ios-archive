@@ -142,7 +142,8 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
             a.ROWID,
             a.filename,
             a.created_date,
-            c.chat_identifier
+            c.chat_identifier,
+            m.is_from_me
         FROM attachment a
         JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
         JOIN message m ON maj.message_id = m.ROWID
@@ -164,7 +165,9 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
 
     extracted = 0
     skipped_duplicates = 0
-    for row_id, filename, created_date, phone_number in attachments:
+    sent_count = 0
+    received_count = 0
+    for row_id, filename, created_date, phone_number, is_from_me in attachments:
         # Remove the ~/ prefix from filename
         relative_path = filename.replace("~/", "")
 
@@ -211,8 +214,11 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         # Get original filename
         original_filename = Path(filename).name
 
-        # Create output filename: YYYY-MM-DD-last-first-filename.ext
-        output_filename = f"{dt.strftime('%Y-%m-%d')}-{name_part}-{original_filename}"
+        # Determine sent/received indicator
+        direction = "sent" if is_from_me else "rec"
+
+        # Create output filename: YYYY-MM-DD-last-first-direction-filename.ext
+        output_filename = f"{dt.strftime('%Y-%m-%d')}-{name_part}-{direction}-{original_filename}"
 
         # Create output directory: YYYY-MM
         month_dir = output_path / dt.strftime('%Y-%m')
@@ -225,11 +231,16 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         try:
             shutil.copy2(source_file, dest_file)
             extracted += 1
+            if is_from_me:
+                sent_count += 1
+            else:
+                received_count += 1
             print(f"Extracted: {dest_file}")
         except Exception as e:
             print(f"Error copying {source_file}: {e}")
 
     print(f"\nExtracted {extracted}/{len(attachments)} attachments to {output_path}")
+    print(f"Sent: {sent_count}, Received: {received_count}", file=sys.stderr)
     print(f"Skipped {skipped_duplicates} duplicates found in camera roll", file=sys.stderr)
 
 
