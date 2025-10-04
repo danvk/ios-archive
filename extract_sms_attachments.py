@@ -57,6 +57,55 @@ def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str]
     return None, None, None
 
 
+def get_chat_participants(sms_db: str, chat_id: int, addressbook_db: str) -> list[tuple[str, str, str]]:
+    """Get all participants in a chat by chat_id, returning list of (first, last, organization)."""
+    conn = sqlite3.connect(sms_db)
+    cursor = conn.cursor()
+
+    # Get all handles (phone numbers) for this chat
+    cursor.execute("""
+        SELECT h.id
+        FROM chat_handle_join chj
+        JOIN handle h ON chj.handle_id = h.ROWID
+        WHERE chj.chat_id = ?
+    """, (chat_id,))
+
+    phone_numbers = [row[0] for row in cursor.fetchall()]
+    conn.close()
+
+    # Look up each phone number in address book
+    participants = []
+    for phone in phone_numbers:
+        first, last, org = find_person_by_phone(addressbook_db, phone)
+        if first or last or org:
+            participants.append((first, last, org))
+
+    return participants
+
+
+def format_chat_name(participants: list[tuple[str, str, str]]) -> tuple[str, int]:
+    """Format a chat name from participants. Returns (name, extra_count)."""
+    if not participants:
+        return "unknown", 0
+
+    # Pick the first identifiable participant
+    first_participant = None
+    for first, last, org in participants:
+        if first or last:
+            first_participant = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
+            break
+        elif org:
+            first_participant = org.lower()
+            break
+
+    if not first_participant:
+        first_participant = "unknown"
+
+    # Count extra participants (beyond the first one)
+    extra_count = len(participants) - 1
+    return first_participant, extra_count
+
+
 def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[str]:
     """Get the actual file path in the archive for a given relative path."""
     conn = sqlite3.connect(manifest_db)
@@ -145,7 +194,8 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
             a.filename,
             a.created_date,
             c.chat_identifier,
-            m.is_from_me
+            m.is_from_me,
+            c.ROWID as chat_id
         FROM attachment a
         JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
         JOIN message m ON maj.message_id = m.ROWID
@@ -169,7 +219,7 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
     skipped_duplicates = 0
     sent_count = 0
     received_count = 0
-    for row_id, filename, created_date, phone_number, is_from_me in attachments:
+    for row_id, filename, created_date, chat_identifier, is_from_me, chat_id in attachments:
         # Remove the ~/ prefix from filename
         relative_path = filename.replace("~/", "")
 
@@ -200,17 +250,29 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         # Convert timestamp to datetime
         dt = ios_timestamp_to_datetime(created_date)
 
-        # Look up person name
-        first, last, organization = find_person_by_phone(str(addressbook_db), phone_number)
-
-        # Determine name to use: first/last, then organization, then phone number
-        if first or last:
-            name_part = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
-        elif organization:
-            name_part = organization.lower()
+        # Check if this is a group chat (chat_identifier starts with "chat")
+        plus_suffix = ""
+        if chat_identifier and chat_identifier.startswith("chat"):
+            # This is a group chat - get all participants
+            participants = get_chat_participants(str(sms_db), chat_id, str(addressbook_db))
+            if participants:
+                name_part, extra_count = format_chat_name(participants)
+                if extra_count > 0:
+                    plus_suffix = f"-plus{extra_count}"
+            else:
+                name_part = chat_identifier
         else:
-            # Use normalized phone number
-            name_part = normalize_phone_number(phone_number)
+            # Individual chat - use the phone number from chat_identifier
+            first, last, organization = find_person_by_phone(str(addressbook_db), chat_identifier)
+
+            # Determine name to use: first/last, then organization, then phone number
+            if first or last:
+                name_part = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
+            elif organization:
+                name_part = organization.lower()
+            else:
+                # Use normalized phone number
+                name_part = normalize_phone_number(chat_identifier)
 
         # Clean up the name part (remove special characters)
         name_part = re.sub(r'[^\w-]', '', name_part)
@@ -221,8 +283,8 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         # Determine sent/received indicator
         direction = "sent" if is_from_me else "rec"
 
-        # Create output filename: YYYY-MM-DD-last-first-direction-filename.ext
-        output_filename = f"{dt.strftime('%Y-%m-%d')}-{name_part}-{direction}-{original_filename}"
+        # Create output filename: YYYY-MM-DD-last-first[-plusN]-direction-filename.ext
+        output_filename = f"{dt.strftime('%Y-%m-%d')}-{name_part}{plus_suffix}-{direction}-{original_filename}"
 
         # Create output directory: YYYY-MM
         month_dir = output_path / dt.strftime('%Y-%m')
