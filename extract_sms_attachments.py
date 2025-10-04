@@ -2,6 +2,7 @@
 """Extract SMS attachments from an iOS backup."""
 
 import os
+import random
 import re
 import shutil
 import sqlite3
@@ -87,7 +88,7 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
     conn = sqlite3.connect(sms_db)
     cursor = conn.cursor()
 
-    # Query to get all attachments with their associated phone numbers
+    # Query to get all image attachments with their associated phone numbers
     query = """
         SELECT DISTINCT
             a.ROWID,
@@ -100,7 +101,8 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
         JOIN chat c ON cmj.chat_id = c.ROWID
         WHERE a.filename IS NOT NULL
-        ORDER BY a.created_date
+            AND a.mime_type LIKE 'image/%'
+        ORDER BY RANDOM()
     """
 
     if sample_size:
