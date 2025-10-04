@@ -219,6 +219,8 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
     skipped_duplicates = 0
     sent_count = 0
     received_count = 0
+    named_count = 0
+    unnamed_count = 0
     for row_id, filename, created_date, chat_identifier, is_from_me, chat_id in attachments:
         # Remove the ~/ prefix from filename
         relative_path = filename.replace("~/", "")
@@ -252,15 +254,18 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
 
         # Check if this is a group chat (chat_identifier starts with "chat")
         plus_suffix = ""
+        has_name = False
         if chat_identifier and chat_identifier.startswith("chat"):
             # This is a group chat - get all participants
             participants = get_chat_participants(str(sms_db), chat_id, str(addressbook_db))
             if participants:
                 name_part, extra_count = format_chat_name(participants)
+                has_name = True
                 if extra_count > 0:
                     plus_suffix = f"-plus{extra_count}"
             else:
                 name_part = chat_identifier
+                has_name = False
         else:
             # Individual chat - use the phone number from chat_identifier
             first, last, organization = find_person_by_phone(str(addressbook_db), chat_identifier)
@@ -268,11 +273,14 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
             # Determine name to use: first/last, then organization, then phone number
             if first or last:
                 name_part = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
+                has_name = True
             elif organization:
                 name_part = organization.lower()
+                has_name = True
             else:
                 # Use normalized phone number
                 name_part = normalize_phone_number(chat_identifier)
+                has_name = False
 
         # Clean up the name part (remove special characters)
         name_part = re.sub(r'[^\w-]', '', name_part)
@@ -301,12 +309,17 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
                 sent_count += 1
             else:
                 received_count += 1
+            if has_name:
+                named_count += 1
+            else:
+                unnamed_count += 1
             # print(f"Extracted: {dest_file}")
         except Exception as e:
             print(f"Error copying {source_file}: {e}")
 
     print(f"\nExtracted {extracted}/{len(attachments)} attachments to {output_path}")
     print(f"Sent: {sent_count}, Received: {received_count}", file=sys.stderr)
+    print(f"Named: {named_count}, Unnamed: {unnamed_count}", file=sys.stderr)
     print(f"Skipped {skipped_duplicates} duplicates found in camera roll", file=sys.stderr)
 
 
