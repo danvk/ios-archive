@@ -76,8 +76,8 @@ def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[s
     return None
 
 
-def find_camera_roll_duplicate(manifest_db: str, filename: str, attachment_path: Path) -> Optional[Path]:
-    """Check if a file with the same name exists in CameraRollDomain/Media."""
+def find_camera_roll_duplicates(manifest_db: str, filename: str):
+    """Yield all files with the same name in CameraRollDomain/Media."""
     conn = sqlite3.connect(manifest_db)
     cursor = conn.cursor()
 
@@ -95,12 +95,10 @@ def find_camera_roll_duplicate(manifest_db: str, filename: str, attachment_path:
     conn.close()
 
     for file_id, rel_path in results:
-        # Check if the filename matches
+        # Check if the filename matches exactly
         if Path(rel_path).name == base_filename:
             camera_file_path = f"{file_id[:2]}/{file_id}"
-            return Path(camera_file_path)
-
-    return None
+            yield Path(camera_file_path)
 
 
 def files_are_identical(path1: Path, path2: Path) -> bool:
@@ -182,13 +180,17 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
             continue
 
         # Check if this file exists in camera roll
-        camera_roll_path = find_camera_roll_duplicate(str(manifest_db), filename, source_file)
-        if camera_roll_path:
+        is_duplicate = False
+        for camera_roll_path in find_camera_roll_duplicates(str(manifest_db), filename):
             camera_roll_file = archive_path / camera_roll_path
             if files_are_identical(source_file, camera_roll_file):
+                is_duplicate = True
                 skipped_duplicates += 1
                 print(f"Skipping duplicate (in camera roll): {Path(filename).name}")
-                continue
+                break
+
+        if is_duplicate:
+            continue
 
         # Convert timestamp to datetime
         dt = ios_timestamp_to_datetime(created_date)
