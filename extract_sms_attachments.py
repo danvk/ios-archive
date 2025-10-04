@@ -13,6 +13,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
+from tqdm import tqdm
+
 
 # iOS reference date is January 1, 2001
 IOS_EPOCH = datetime(2001, 1, 1)
@@ -243,7 +245,11 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
     received_count = 0
     named_count = 0
     unnamed_count = 0
-    for row_id, filename, created_date, chat_identifier, is_from_me, chat_id in attachments:
+
+    # Use tqdm progress bar only if not sampling
+    iterator = tqdm(attachments, desc="Processing attachments", unit="file") if not sample_size else attachments
+
+    for row_id, filename, created_date, chat_identifier, is_from_me, chat_id in iterator:
         # Remove the ~/ prefix from filename
         relative_path = filename.replace("~/", "")
 

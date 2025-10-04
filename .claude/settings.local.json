@@ -5,7 +5,10 @@
       "Bash(uv init:*)",
       "Bash(sqlite3:*)",
       "Bash(python:*)",
-      "Bash(cat:*)"
+      "Bash(cat:*)",
+      "Bash(uv add:*)",
+      "Bash(uv run:*)",
+      "Bash(timeout 10 uv run:*)"
     ],
     "deny": [],
     "ask": []
