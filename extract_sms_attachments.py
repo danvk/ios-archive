@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Extract SMS attachments from an iOS backup."""
+
+import os
+import re
+import shutil
+import sqlite3
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+
+# iOS reference date is January 1, 2001
+IOS_EPOCH = datetime(2001, 1, 1)
+
+
+def ios_timestamp_to_datetime(timestamp: int) -> datetime:
+    """Convert iOS timestamp (seconds since Jan 1, 2001) to datetime."""
+    return IOS_EPOCH + timedelta(seconds=timestamp)
+
+
+def normalize_phone_number(phone: str) -> str:
+    """Normalize phone number by removing non-digits."""
+    return re.sub(r'\D', '', phone)
+
+
+def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str], Optional[str]]:
+    """Find person's first and last name by phone number."""
+    conn = sqlite3.connect(db_path)
+    cursor = conn.cursor()
+
+    # Normalize the phone number
+    normalized = normalize_phone_number(phone_number)
+
+    # Search for the phone number in the full text search table
+    # Try matching the last 10 digits (US phone numbers)
+    search_pattern = f"%{normalized[-10:]}%"
+
+    cursor.execute("""
+        SELECT p.First, p.Last
+        FROM ABPersonFullTextSearch_content fts
+        JOIN ABPerson p ON fts.docid = p.ROWID
+        WHERE fts.c16Phone LIKE ?
+        LIMIT 1
+    """, (search_pattern,))
+
+    result = cursor.fetchone()
+    conn.close()
+
+    if result:
+        return result[0] or "", result[1] or ""
+    return None, None
+
+
+def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[str]:
+    """Get the actual file path in the archive for a given relative path."""
+    conn = sqlite3.connect(manifest_db)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT fileID
+        FROM Files
+        WHERE relativePath = ?
+    """, (relative_path,))
+
+    result = cursor.fetchone()
+    conn.close()
+
+    if result:
+        file_id = result[0]
+        # Files are stored as XX/XXXX... where XX is first 2 chars of hash
+        return f"{file_id[:2]}/{file_id}"
+    return None
+
+
+def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional[int] = None):
+    """Extract SMS attachments from iOS backup."""
+    archive_path = Path(archive_dir)
+    output_path = Path(output_dir)
+
+    # Database paths
+    manifest_db = archive_path / "Manifest.db"
+    sms_db = archive_path / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28"
+    addressbook_db = archive_path / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442"
+
+    # Connect to sms.db
+    conn = sqlite3.connect(sms_db)
+    cursor = conn.cursor()
+
+    # Query to get all attachments with their associated phone numbers
+    query = """
+        SELECT DISTINCT
+            a.ROWID,
+            a.filename,
+            a.created_date,
+            c.chat_identifier
+        FROM attachment a
+        JOIN message_attachment_join maj ON a.ROWID = maj.attachment_id
+        JOIN message m ON maj.message_id = m.ROWID
+        JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
+        JOIN chat c ON cmj.chat_id = c.ROWID
+        WHERE a.filename IS NOT NULL
+        ORDER BY a.created_date
+    """
+
+    if sample_size:
+        query += f" LIMIT {sample_size}"
+
+    cursor.execute(query)
+    attachments = cursor.fetchall()
+    conn.close()
+
+    print(f"Found {len(attachments)} attachments to extract")
+
+    extracted = 0
+    for row_id, filename, created_date, phone_number in attachments:
+        # Remove the ~/ prefix from filename
+        relative_path = filename.replace("~/", "")
+
+        # Get the actual file path in the archive
+        file_path = get_attachment_file_path(str(manifest_db), relative_path)
+        if not file_path:
+            print(f"Could not find file in manifest: {relative_path}")
+            continue
+
+        source_file = archive_path / file_path
+        if not source_file.exists():
+            print(f"File not found: {source_file}")
+            continue
+
+        # Convert timestamp to datetime
+        dt = ios_timestamp_to_datetime(created_date)
+
+        # Look up person name
+        first, last = find_person_by_phone(str(addressbook_db), phone_number)
+
+        # Use phone number if name not found
+        if first or last:
+            name_part = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
+        else:
+            # Use normalized phone number
+            name_part = normalize_phone_number(phone_number)
+
+        # Clean up the name part (remove special characters)
+        name_part = re.sub(r'[^\w-]', '', name_part)
+
+        # Get original filename
+        original_filename = Path(filename).name
+
+        # Create output filename: YYYY-MM-DD-last-first-filename.ext
+        output_filename = f"{dt.strftime('%Y-%m-%d')}-{name_part}-{original_filename}"
+
+        # Create output directory: YYYY-MM
+        month_dir = output_path / dt.strftime('%Y-%m')
+        month_dir.mkdir(parents=True, exist_ok=True)
+
+        # Full output path
+        dest_file = month_dir / output_filename
+
+        # Copy the file
+        try:
+            shutil.copy2(source_file, dest_file)
+            extracted += 1
+            print(f"Extracted: {dest_file}")
+        except Exception as e:
+            print(f"Error copying {source_file}: {e}")
+
+    print(f"\nExtracted {extracted}/{len(attachments)} attachments to {output_path}")
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Extract SMS attachments from iOS backup")
+    parser.add_argument("--archive", default="archive", help="Path to iOS backup archive")
+    parser.add_argument("--output", default="extracted", help="Output directory")
+    parser.add_argument("--sample", type=int, help="Extract only a random sample of N attachments")
+
+    args = parser.parse_args()
+
+    extract_attachments(args.archive, args.output, args.sample)
