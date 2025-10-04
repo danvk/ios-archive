@@ -30,10 +30,9 @@ def normalize_phone_number(phone: str) -> str:
     return re.sub(r'\D', '', phone)
 
 
-def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+def find_person_by_phone(addressbook_conn: sqlite3.Connection, phone_number: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Find person's first, last name, and organization by phone number."""
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
+    cursor = addressbook_conn.cursor()
 
     # Normalize the phone number to digits only
     normalized = normalize_phone_number(phone_number)
@@ -53,17 +52,15 @@ def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str]
     """, (search_pattern,))
 
     result = cursor.fetchone()
-    conn.close()
 
     if result:
         return result[0] or "", result[1] or "", result[2] or ""
     return None, None, None
 
 
-def get_chat_participants(sms_db: str, chat_id: int, addressbook_db: str) -> list[tuple[str, str, str, str]]:
+def get_chat_participants(sms_conn: sqlite3.Connection, chat_id: int, addressbook_conn: sqlite3.Connection) -> list[tuple[str, str, str, str]]:
     """Get all participants in a chat by chat_id, returning list of (phone, first, last, organization)."""
-    conn = sqlite3.connect(sms_db)
-    cursor = conn.cursor()
+    cursor = sms_conn.cursor()
 
     # Get all handles (phone numbers) for this chat
     cursor.execute("""
@@ -74,12 +71,11 @@ def get_chat_participants(sms_db: str, chat_id: int, addressbook_db: str) -> lis
     """, (chat_id,))
 
     phone_numbers = [row[0] for row in cursor.fetchall()]
-    conn.close()
 
     # Look up each phone number in address book
     participants = []
     for phone in phone_numbers:
-        first, last, org = find_person_by_phone(addressbook_db, phone)
+        first, last, org = find_person_by_phone(addressbook_conn, phone)
         participants.append((phone, first, last, org))
 
     return participants
@@ -108,10 +104,9 @@ def format_chat_name(participants: list[tuple[str, str, str, str]]) -> tuple[str
     return first_participant, extra_count
 
 
-def get_message_text(sms_db: str, attachment_rowid: int) -> Optional[str]:
+def get_message_text(sms_conn: sqlite3.Connection, attachment_rowid: int) -> Optional[str]:
     """Get the message text associated with an attachment."""
-    conn = sqlite3.connect(sms_db)
-    cursor = conn.cursor()
+    cursor = sms_conn.cursor()
 
     cursor.execute("""
         SELECT m.text
@@ -122,15 +117,13 @@ def get_message_text(sms_db: str, attachment_rowid: int) -> Optional[str]:
     """, (attachment_rowid,))
 
     result = cursor.fetchone()
-    conn.close()
 
     return result[0] if result else None
 
 
-def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[str]:
+def get_attachment_file_path(manifest_conn: sqlite3.Connection, relative_path: str) -> Optional[str]:
     """Get the actual file path in the archive for a given relative path."""
-    conn = sqlite3.connect(manifest_db)
-    cursor = conn.cursor()
+    cursor = manifest_conn.cursor()
 
     cursor.execute("""
         SELECT fileID
@@ -139,7 +132,6 @@ def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[s
     """, (relative_path,))
 
     result = cursor.fetchone()
-    conn.close()
 
     if result:
         file_id = result[0]
@@ -148,10 +140,9 @@ def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[s
     return None
 
 
-def find_camera_roll_duplicates(manifest_db: str, filename: str):
+def find_camera_roll_duplicates(manifest_conn: sqlite3.Connection, filename: str):
     """Yield tuples of (archive_path, relative_path) for files with the same name in CameraRollDomain."""
-    conn = sqlite3.connect(manifest_db)
-    cursor = conn.cursor()
+    cursor = manifest_conn.cursor()
 
     # Extract just the filename without path
     base_filename = Path(filename).name
@@ -164,7 +155,6 @@ def find_camera_roll_duplicates(manifest_db: str, filename: str):
     """, (base_filename,))
 
     results = cursor.fetchall()
-    conn.close()
 
     for file_id, rel_path in results:
         # Check if the filename matches exactly
@@ -200,16 +190,20 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
     output_path = Path(output_dir)
 
     # Database paths
-    manifest_db = archive_path / "Manifest.db"
-    sms_db = archive_path / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28"
-    addressbook_db = archive_path / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442"
+    manifest_db_path = archive_path / "Manifest.db"
+    sms_db_path = archive_path / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28"
+    addressbook_db_path = archive_path / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442"
+
+    # Open database connections
+    manifest_conn = sqlite3.connect(manifest_db_path)
+    sms_conn = sqlite3.connect(sms_db_path)
+    addressbook_conn = sqlite3.connect(addressbook_db_path)
 
     # Open log file
     log_fp = open(log_file, 'w')
 
-    # Connect to sms.db
-    conn = sqlite3.connect(sms_db)
-    cursor = conn.cursor()
+    # Query attachments
+    cursor = sms_conn.cursor()
 
     # Query to get all image attachments with their associated phone numbers
     query = """
@@ -235,7 +229,6 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
 
     cursor.execute(query)
     attachments = cursor.fetchall()
-    conn.close()
 
     print(f"Found {len(attachments)} attachments to extract")
 
@@ -254,7 +247,7 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         relative_path = filename.replace("~/", "")
 
         # Get the actual file path in the archive
-        file_path = get_attachment_file_path(str(manifest_db), relative_path)
+        file_path = get_attachment_file_path(manifest_conn, relative_path)
         if not file_path:
             print(f"Could not find file in manifest: {relative_path}")
             continue
@@ -265,12 +258,12 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
             continue
 
         # Get message text
-        message_text = get_message_text(str(sms_db), row_id)
+        message_text = get_message_text(sms_conn, row_id)
 
         # Check if this file exists in camera roll
         is_duplicate = False
         duplicate_info = None
-        for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_duplicates(str(manifest_db), filename):
+        for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_duplicates(manifest_conn, filename):
             camera_roll_file = archive_path / camera_roll_archive_path
             if files_are_identical(source_file, camera_roll_file):
                 is_duplicate = True
@@ -304,7 +297,7 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
 
         if chat_identifier and chat_identifier.startswith("chat"):
             # This is a group chat - get all participants
-            participants = get_chat_participants(str(sms_db), chat_id, str(addressbook_db))
+            participants = get_chat_participants(sms_conn, chat_id, addressbook_conn)
             if participants:
                 name_part, extra_count = format_chat_name(participants)
                 has_name = True
@@ -327,7 +320,7 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
                 has_name = False
         else:
             # Individual chat - use the phone number from chat_identifier
-            first, last, organization = find_person_by_phone(str(addressbook_db), chat_identifier)
+            first, last, organization = find_person_by_phone(addressbook_conn, chat_identifier)
 
             # Determine name to use: first/last, then organization, then phone number
             if first or last:
@@ -396,6 +389,10 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         except Exception as e:
             print(f"Error copying {source_file}: {e}")
 
+    # Close database connections
+    manifest_conn.close()
+    sms_conn.close()
+    addressbook_conn.close()
     log_fp.close()
 
     print(f"\nExtracted {extracted}/{len(attachments)} attachments to {output_path}")
