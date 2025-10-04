@@ -32,18 +32,20 @@ def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str]
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
-    # Normalize the phone number
+    # Normalize the phone number to digits only
     normalized = normalize_phone_number(phone_number)
 
-    # Search for the phone number in the full text search table
-    # Try matching the last 10 digits (US phone numbers)
+    # Try to match the phone number in ABMultiValue
+    # Property 3 is phone numbers
+    # We'll try matching the last 10 digits (US phone numbers)
     search_pattern = f"%{normalized[-10:]}%"
 
     cursor.execute("""
         SELECT p.First, p.Last, p.Organization
-        FROM ABPersonFullTextSearch_content fts
-        JOIN ABPerson p ON fts.docid = p.ROWID
-        WHERE fts.c16Phone LIKE ?
+        FROM ABMultiValue mv
+        JOIN ABPerson p ON mv.record_id = p.ROWID
+        WHERE mv.property = 3
+            AND REPLACE(REPLACE(REPLACE(REPLACE(mv.value, ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?
         LIMIT 1
     """, (search_pattern,))
 
