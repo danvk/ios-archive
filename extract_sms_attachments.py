@@ -27,8 +27,8 @@ def normalize_phone_number(phone: str) -> str:
     return re.sub(r'\D', '', phone)
 
 
-def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str], Optional[str]]:
-    """Find person's first and last name by phone number."""
+def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Find person's first, last name, and organization by phone number."""
     conn = sqlite3.connect(db_path)
     cursor = conn.cursor()
 
@@ -40,7 +40,7 @@ def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str]
     search_pattern = f"%{normalized[-10:]}%"
 
     cursor.execute("""
-        SELECT p.First, p.Last
+        SELECT p.First, p.Last, p.Organization
         FROM ABPersonFullTextSearch_content fts
         JOIN ABPerson p ON fts.docid = p.ROWID
         WHERE fts.c16Phone LIKE ?
@@ -51,8 +51,8 @@ def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str]
     conn.close()
 
     if result:
-        return result[0] or "", result[1] or ""
-    return None, None
+        return result[0] or "", result[1] or "", result[2] or ""
+    return None, None, None
 
 
 def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[str]:
@@ -199,11 +199,13 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         dt = ios_timestamp_to_datetime(created_date)
 
         # Look up person name
-        first, last = find_person_by_phone(str(addressbook_db), phone_number)
+        first, last, organization = find_person_by_phone(str(addressbook_db), phone_number)
 
-        # Use phone number if name not found
+        # Determine name to use: first/last, then organization, then phone number
         if first or last:
             name_part = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
+        elif organization:
+            name_part = organization.lower()
         else:
             # Use normalized phone number
             name_part = normalize_phone_number(phone_number)
@@ -235,7 +237,7 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
                 sent_count += 1
             else:
                 received_count += 1
-            print(f"Extracted: {dest_file}")
+            # print(f"Extracted: {dest_file}")
         except Exception as e:
             print(f"Error copying {source_file}: {e}")
 
