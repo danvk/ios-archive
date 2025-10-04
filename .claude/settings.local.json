@@ -4,7 +4,8 @@
       "Bash(git init:*)",
       "Bash(uv init:*)",
       "Bash(sqlite3:*)",
-      "Bash(python:*)"
+      "Bash(python:*)",
+      "Bash(cat:*)"
     ],
     "deny": [],
     "ask": []

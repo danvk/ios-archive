@@ -2,6 +2,7 @@
 """Extract SMS attachments from an iOS backup."""
 
 import hashlib
+import json
 import os
 import random
 import re
@@ -57,8 +58,8 @@ def find_person_by_phone(db_path: str, phone_number: str) -> tuple[Optional[str]
     return None, None, None
 
 
-def get_chat_participants(sms_db: str, chat_id: int, addressbook_db: str) -> list[tuple[str, str, str]]:
-    """Get all participants in a chat by chat_id, returning list of (first, last, organization)."""
+def get_chat_participants(sms_db: str, chat_id: int, addressbook_db: str) -> list[tuple[str, str, str, str]]:
+    """Get all participants in a chat by chat_id, returning list of (phone, first, last, organization)."""
     conn = sqlite3.connect(sms_db)
     cursor = conn.cursor()
 
@@ -77,20 +78,19 @@ def get_chat_participants(sms_db: str, chat_id: int, addressbook_db: str) -> lis
     participants = []
     for phone in phone_numbers:
         first, last, org = find_person_by_phone(addressbook_db, phone)
-        if first or last or org:
-            participants.append((first, last, org))
+        participants.append((phone, first, last, org))
 
     return participants
 
 
-def format_chat_name(participants: list[tuple[str, str, str]]) -> tuple[str, int]:
+def format_chat_name(participants: list[tuple[str, str, str, str]]) -> tuple[str, int]:
     """Format a chat name from participants. Returns (name, extra_count)."""
     if not participants:
         return "unknown", 0
 
     # Pick the first identifiable participant
     first_participant = None
-    for first, last, org in participants:
+    for phone, first, last, org in participants:
         if first or last:
             first_participant = f"{last or 'Unknown'}-{first or 'Unknown'}".lower()
             break
@@ -104,6 +104,25 @@ def format_chat_name(participants: list[tuple[str, str, str]]) -> tuple[str, int
     # Count extra participants (beyond the first one)
     extra_count = len(participants) - 1
     return first_participant, extra_count
+
+
+def get_message_text(sms_db: str, attachment_rowid: int) -> Optional[str]:
+    """Get the message text associated with an attachment."""
+    conn = sqlite3.connect(sms_db)
+    cursor = conn.cursor()
+
+    cursor.execute("""
+        SELECT m.text
+        FROM message m
+        JOIN message_attachment_join maj ON m.ROWID = maj.message_id
+        WHERE maj.attachment_id = ?
+        LIMIT 1
+    """, (attachment_rowid,))
+
+    result = cursor.fetchone()
+    conn.close()
+
+    return result[0] if result else None
 
 
 def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[str]:
@@ -128,7 +147,7 @@ def get_attachment_file_path(manifest_db: str, relative_path: str) -> Optional[s
 
 
 def find_camera_roll_duplicates(manifest_db: str, filename: str):
-    """Yield all files with the same name in CameraRollDomain/Media."""
+    """Yield tuples of (archive_path, relative_path) for files with the same name in CameraRollDomain."""
     conn = sqlite3.connect(manifest_db)
     cursor = conn.cursor()
 
@@ -149,7 +168,7 @@ def find_camera_roll_duplicates(manifest_db: str, filename: str):
         # Check if the filename matches exactly
         if Path(rel_path).name == base_filename:
             camera_file_path = f"{file_id[:2]}/{file_id}"
-            yield Path(camera_file_path)
+            yield Path(camera_file_path), rel_path
 
 
 def files_are_identical(path1: Path, path2: Path) -> bool:
@@ -173,7 +192,7 @@ def files_are_identical(path1: Path, path2: Path) -> bool:
     return get_checksum(path1) == get_checksum(path2)
 
 
-def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional[int] = None):
+def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample_size: Optional[int] = None):
     """Extract SMS attachments from iOS backup."""
     archive_path = Path(archive_dir)
     output_path = Path(output_dir)
@@ -182,6 +201,9 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
     manifest_db = archive_path / "Manifest.db"
     sms_db = archive_path / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28"
     addressbook_db = archive_path / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442"
+
+    # Open log file
+    log_fp = open(log_file, 'w')
 
     # Connect to sms.db
     conn = sqlite3.connect(sms_db)
@@ -236,17 +258,35 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
             print(f"File not found: {source_file}")
             continue
 
+        # Get message text
+        message_text = get_message_text(str(sms_db), row_id)
+
         # Check if this file exists in camera roll
         is_duplicate = False
-        for camera_roll_path in find_camera_roll_duplicates(str(manifest_db), filename):
-            camera_roll_file = archive_path / camera_roll_path
+        duplicate_info = None
+        for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_duplicates(str(manifest_db), filename):
+            camera_roll_file = archive_path / camera_roll_archive_path
             if files_are_identical(source_file, camera_roll_file):
                 is_duplicate = True
+                duplicate_info = {
+                    "camera_roll_path": camera_roll_relative_path,
+                    "archive_path": str(camera_roll_archive_path)
+                }
                 skipped_duplicates += 1
                 print(f"Skipping duplicate (in camera roll): {Path(filename).name}")
                 break
 
         if is_duplicate:
+            # Log the skipped duplicate
+            log_entry = {
+                "attachment_filename": Path(filename).name,
+                "message_text": message_text,
+                "matched_names": [],
+                "output_filename": None,
+                "skipped": True,
+                "duplicate_info": duplicate_info
+            }
+            log_fp.write(json.dumps(log_entry) + '\n')
             continue
 
         # Convert timestamp to datetime
@@ -255,6 +295,8 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
         # Check if this is a group chat (chat_identifier starts with "chat")
         plus_suffix = ""
         has_name = False
+        matched_names = []
+
         if chat_identifier and chat_identifier.startswith("chat"):
             # This is a group chat - get all participants
             participants = get_chat_participants(str(sms_db), chat_id, str(addressbook_db))
@@ -263,6 +305,18 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
                 has_name = True
                 if extra_count > 0:
                     plus_suffix = f"-plus{extra_count}"
+
+                # Build matched names list
+                for phone, first, last, org in participants:
+                    if first or last or org:
+                        name_dict = {"phone": phone}
+                        if first:
+                            name_dict["first"] = first
+                        if last:
+                            name_dict["last"] = last
+                        if org:
+                            name_dict["organization"] = org
+                        matched_names.append(name_dict)
             else:
                 name_part = chat_identifier
                 has_name = False
@@ -281,6 +335,17 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
                 # Use normalized phone number
                 name_part = normalize_phone_number(chat_identifier)
                 has_name = False
+
+            # Build matched names list for individual
+            if first or last or organization:
+                name_dict = {"phone": chat_identifier}
+                if first:
+                    name_dict["first"] = first
+                if last:
+                    name_dict["last"] = last
+                if organization:
+                    name_dict["organization"] = organization
+                matched_names.append(name_dict)
 
         # Clean up the name part (remove special characters)
         name_part = re.sub(r'[^\w-]', '', name_part)
@@ -313,9 +378,22 @@ def extract_attachments(archive_dir: str, output_dir: str, sample_size: Optional
                 named_count += 1
             else:
                 unnamed_count += 1
+
+            # Log the extraction
+            log_entry = {
+                "attachment_filename": Path(filename).name,
+                "message_text": message_text,
+                "matched_names": matched_names if matched_names else None,
+                "output_filename": str(dest_file),
+                "skipped": False
+            }
+            log_fp.write(json.dumps(log_entry) + '\n')
+
             # print(f"Extracted: {dest_file}")
         except Exception as e:
             print(f"Error copying {source_file}: {e}")
+
+    log_fp.close()
 
     print(f"\nExtracted {extracted}/{len(attachments)} attachments to {output_path}")
     print(f"Sent: {sent_count}, Received: {received_count}", file=sys.stderr)
@@ -329,8 +407,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Extract SMS attachments from iOS backup")
     parser.add_argument("--archive", default="archive", help="Path to iOS backup archive")
     parser.add_argument("--output", default="extracted", help="Output directory")
+    parser.add_argument("--log", default="extraction.ndjson", help="Log file in NDJSON format")
     parser.add_argument("--sample", type=int, help="Extract only a random sample of N attachments")
 
     args = parser.parse_args()
 
-    extract_attachments(args.archive, args.output, args.sample)
+    extract_attachments(args.archive, args.output, args.log, args.sample)
