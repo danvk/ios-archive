@@ -457,6 +457,7 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
             "matched_names": matched_names if matched_names else None,
             "output_filename": str(dest_file) if should_extract else None,
             "skipped": not should_extract,
+            **({"skip_reason": skip_reason} if skip_reason else {}),
             "political": is_political
         }
 
