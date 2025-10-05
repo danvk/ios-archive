@@ -119,6 +119,51 @@ def get_message_text(sms_conn: sqlite3.Connection, attachment_rowid: int) -> Opt
     return result[0] if result else None
 
 
+def is_political_ad(
+    message_text: Optional[str],
+    is_from_me: bool,
+    is_group_chat: bool,
+    has_name: bool,
+    filename: str
+) -> bool:
+    """Determine if an attachment is likely from a political advertisement."""
+    # Must be received (not sent)
+    if is_from_me:
+        return False
+
+    # Must not be from a known contact
+    if has_name:
+        return False
+
+    # Must not be a group chat
+    if is_group_chat:
+        return False
+
+    # Must be GIF or JPEG (not HEIC)
+    ext = Path(filename).suffix.lower()
+    if ext not in ['.gif', '.jpeg', '.jpg', '.png']:
+        return False
+
+    # Must have message text with a link and either $ or "STOP" in last line
+    if not message_text:
+        return False
+
+    # Check for URL
+    if not ('http://' in message_text or 'https://' in message_text):
+        return False
+
+    # Check last line for $ or STOP
+    lines = message_text.strip().split('\n')
+    if not lines:
+        return False
+
+    last_line = lines[-1].strip()
+    if not ('$' in message_text or 'STOP' in last_line.upper()):
+        return False
+
+    return True
+
+
 def get_attachment_file_path(manifest_conn: sqlite3.Connection, relative_path: str) -> Optional[str]:
     """Get the actual file path in the archive for a given relative path."""
     cursor = manifest_conn.cursor()
@@ -198,7 +243,7 @@ def find_database_path(manifest_conn: sqlite3.Connection, relative_path: str) ->
     return None
 
 
-def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample_size: Optional[int] = None):
+def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample_size: Optional[int] = None, political_filter: str = "drop"):
     """Extract SMS attachments from iOS backup."""
     archive_path = Path(archive_dir)
     output_path = Path(output_dir)
@@ -258,6 +303,7 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
 
     extracted = 0
     skipped_duplicates = 0
+    skipped_political = 0
     sent_count = 0
     received_count = 0
     named_count = 0
@@ -284,33 +330,6 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         # Get message text
         message_text = get_message_text(sms_conn, row_id)
 
-        # Check if this file exists in camera roll
-        is_duplicate = False
-        duplicate_info = None
-        for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_duplicates(manifest_conn, filename):
-            camera_roll_file = archive_path / camera_roll_archive_path
-            if files_are_identical(source_file, camera_roll_file):
-                is_duplicate = True
-                duplicate_info = {
-                    "camera_roll_path": camera_roll_relative_path,
-                    "archive_path": str(camera_roll_archive_path)
-                }
-                skipped_duplicates += 1
-                break
-
-        if is_duplicate:
-            # Log the skipped duplicate
-            log_entry = {
-                "attachment_filename": Path(filename).name,
-                "message_text": message_text,
-                "matched_names": [],
-                "output_filename": None,
-                "skipped": True,
-                "duplicate_info": duplicate_info
-            }
-            log_fp.write(json.dumps(log_entry) + '\n')
-            continue
-
         # Convert timestamp to datetime
         dt = ios_timestamp_to_datetime(created_date)
 
@@ -318,8 +337,9 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         plus_suffix = ""
         has_name = False
         matched_names = []
+        is_group_chat = chat_identifier and chat_identifier.startswith("chat")
 
-        if chat_identifier and chat_identifier.startswith("chat"):
+        if is_group_chat:
             # This is a group chat - get all participants
             participants = get_chat_participants(sms_conn, chat_id, addressbook_conn)
             if participants:
@@ -372,46 +392,78 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         # Clean up the name part (remove special characters)
         name_part = re.sub(r'[^\w-]', '', name_part)
 
-        # Get original filename
+        # Check if this is a political ad
+        is_political = is_political_ad(message_text, is_from_me, is_group_chat, has_name, filename)
+
+        # Check if this file exists in camera roll
+        is_duplicate = False
+        duplicate_info = None
+        for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_duplicates(manifest_conn, filename):
+            camera_roll_file = archive_path / camera_roll_archive_path
+            if files_are_identical(source_file, camera_roll_file):
+                is_duplicate = True
+                duplicate_info = {
+                    "camera_roll_path": camera_roll_relative_path,
+                    "archive_path": str(camera_roll_archive_path)
+                }
+                skipped_duplicates += 1
+                break
+
+        # Determine if we should extract this file based on filters
+        should_extract = True
+        skip_reason = None
+
+        if is_duplicate:
+            should_extract = False
+            skip_reason = "duplicate"
+        elif political_filter == "drop" and is_political:
+            should_extract = False
+            skip_reason = "political"
+            skipped_political += 1
+        elif political_filter == "only" and not is_political:
+            should_extract = False
+            skip_reason = "not_political"
+
+        # Prepare log entry fields
         original_filename = Path(filename).name
-
-        # Determine sent/received indicator
         direction = "sent" if is_from_me else "rec"
-
-        # Create output filename: YYYY-MM-DD-last-first[-plusN]-direction-filename.ext
         output_filename = f"{dt.strftime('%Y-%m-%d')}-{name_part}{plus_suffix}-{direction}-{original_filename}"
-
-        # Create output directory: YYYY-MM
         month_dir = output_path / dt.strftime('%Y-%m')
-        month_dir.mkdir(parents=True, exist_ok=True)
-
-        # Full output path
         dest_file = month_dir / output_filename
 
-        # Copy the file
-        try:
-            shutil.copy2(source_file, dest_file)
-            extracted += 1
-            if is_from_me:
-                sent_count += 1
-            else:
-                received_count += 1
-            if has_name:
-                named_count += 1
-            else:
-                unnamed_count += 1
+        # Extract the file if not filtered
+        if should_extract:
+            month_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                shutil.copy2(source_file, dest_file)
+                extracted += 1
+                if is_from_me:
+                    sent_count += 1
+                else:
+                    received_count += 1
+                if has_name:
+                    named_count += 1
+                else:
+                    unnamed_count += 1
+            except Exception as e:
+                print(f"Error copying {source_file}: {e}")
+                should_extract = False
+                skip_reason = "error"
 
-            # Log the extraction
-            log_entry = {
-                "attachment_filename": Path(filename).name,
-                "message_text": message_text,
-                "matched_names": matched_names if matched_names else None,
-                "output_filename": str(dest_file),
-                "skipped": False
-            }
-            log_fp.write(json.dumps(log_entry) + '\n')
-        except Exception as e:
-            print(f"Error copying {source_file}: {e}")
+        # Always write log entry
+        log_entry = {
+            "attachment_filename": original_filename,
+            "message_text": message_text,
+            "matched_names": matched_names if matched_names else None,
+            "output_filename": str(dest_file) if should_extract else None,
+            "skipped": not should_extract,
+            "political": is_political
+        }
+
+        if is_duplicate:
+            log_entry["duplicate_info"] = duplicate_info
+
+        log_fp.write(json.dumps(log_entry) + '\n')
 
     # Close database connections
     manifest_conn.close()
@@ -423,6 +475,8 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
     print(f"Sent: {sent_count}, Received: {received_count}", file=sys.stderr)
     print(f"Named: {named_count}, Unnamed: {unnamed_count}", file=sys.stderr)
     print(f"Skipped {skipped_duplicates} duplicates found in camera roll", file=sys.stderr)
+    if political_filter == "drop":
+        print(f"Skipped {skipped_political} political ads", file=sys.stderr)
 
 
 if __name__ == "__main__":
@@ -433,7 +487,9 @@ if __name__ == "__main__":
     parser.add_argument("--output", default="extracted", help="Output directory")
     parser.add_argument("--log", default="extraction.ndjson", help="Log file in NDJSON format")
     parser.add_argument("--sample", type=int, help="Extract only a random sample of N attachments")
+    parser.add_argument("--political", choices=["drop", "keep", "only"], default="drop",
+                        help="How to handle political ads: drop (default), keep, or only")
 
     args = parser.parse_args()
 
-    extract_attachments(args.archive, args.output, args.log, args.sample)
+    extract_attachments(args.archive, args.output, args.log, args.sample, args.political)
