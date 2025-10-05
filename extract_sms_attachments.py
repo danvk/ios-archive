@@ -183,7 +183,7 @@ def get_attachment_file_path(manifest_conn: sqlite3.Connection, relative_path: s
     return None
 
 
-def find_camera_roll_duplicates(manifest_conn: sqlite3.Connection, filename: str):
+def find_camera_roll_same_name(manifest_conn: sqlite3.Connection, filename: str):
     """Yield tuples of (archive_path, relative_path) for files with the same name in CameraRollDomain."""
     cursor = manifest_conn.cursor()
 
@@ -204,6 +204,17 @@ def find_camera_roll_duplicates(manifest_conn: sqlite3.Connection, filename: str
         if Path(rel_path).name == base_filename:
             camera_file_path = f"{file_id[:2]}/{file_id}"
             yield Path(camera_file_path), rel_path
+
+
+def find_camera_roll_dupe(manifest_conn: sqlite3.Connection, filename: str, source_file: Path, archive_path: Path):
+    for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_same_name(manifest_conn, filename):
+        camera_roll_file = archive_path / camera_roll_archive_path
+        if files_are_identical(source_file, camera_roll_file):
+            return {
+                "camera_roll_path": camera_roll_relative_path,
+                "archive_path": str(camera_roll_archive_path)
+            }
+    return None
 
 
 def files_are_identical(path1: Path, path2: Path) -> bool:
@@ -397,17 +408,10 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
 
         # Check if this file exists in camera roll
         is_duplicate = False
-        duplicate_info = None
-        for camera_roll_archive_path, camera_roll_relative_path in find_camera_roll_duplicates(manifest_conn, filename):
-            camera_roll_file = archive_path / camera_roll_archive_path
-            if files_are_identical(source_file, camera_roll_file):
-                is_duplicate = True
-                duplicate_info = {
-                    "camera_roll_path": camera_roll_relative_path,
-                    "archive_path": str(camera_roll_archive_path)
-                }
-                skipped_duplicates += 1
-                break
+        duplicate_info = find_camera_roll_dupe(
+            manifest_conn, filename, source_file, archive_path
+        )
+        is_duplicate = not not duplicate_info
 
         # Determine if we should extract this file based on filters
         should_extract = True
@@ -416,6 +420,7 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         if is_duplicate:
             should_extract = False
             skip_reason = "duplicate"
+            skipped_duplicates += 1
         elif political_filter == "drop" and is_political:
             should_extract = False
             skip_reason = "political"
