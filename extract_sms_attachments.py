@@ -458,12 +458,9 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
             "output_filename": str(dest_file) if should_extract else None,
             "skipped": not should_extract,
             **({"skip_reason": skip_reason} if skip_reason else {}),
-            "political": is_political
+            "political": is_political,
+            **({"duplicate_info": duplicate_info} if duplicate_info else {})
         }
-
-        if is_duplicate:
-            log_entry["duplicate_info"] = duplicate_info
-
         log_fp.write(json.dumps(log_entry) + '\n')
 
     # Close database connections
