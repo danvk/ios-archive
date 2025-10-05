@@ -158,6 +158,38 @@ def get_nearby_message_text(sms_conn: sqlite3.Connection, attachment_rowid: int,
     return result[0] if result else None
 
 
+def check_political_text(message_text: str) -> bool:
+    """Check if message text contains political ad indicators."""
+    # Check for URL - look for common patterns:
+    # - http:// or https://
+    # - domain pattern like example.com/path or example.us/path
+    has_url = False
+    if 'http://' in message_text or 'https://' in message_text:
+        has_url = True
+    else:
+        # Look for domain-like patterns: word.tld/something or word.tld
+        # Match common TLDs like .com, .org, .us, .net, etc.
+        url_pattern = r'\b\w+\.(com|org|us|net|gov|edu|info|io|to)\b'
+        if re.search(url_pattern, message_text, re.IGNORECASE):
+            has_url = True
+
+    has_dollar = '$' in message_text
+
+    # Check if last line has fewer than 5 words and contains STOP
+    # Find the last non-blank line
+    lines = message_text.strip().split('\n')
+    last_line = None
+    for line in reversed(lines):
+        stripped = line.strip()
+        if stripped:
+            last_line = stripped
+            break
+
+    has_stop = not not (last_line and 'STOP' in last_line.upper())
+
+    return has_url or has_dollar or has_stop
+
+
 def is_political_ad(
     message_text: Optional[str],
     is_from_me: bool,
@@ -187,34 +219,7 @@ def is_political_ad(
     if not message_text:
         return False
 
-    # Check for URL - look for common patterns:
-    # - http:// or https://
-    # - domain pattern like example.com/path or example.us/path
-    has_url = False
-    if 'http://' in message_text or 'https://' in message_text:
-        has_url = True
-    else:
-        # Look for domain-like patterns: word.tld/something or word.tld
-        # Match common TLDs like .com, .org, .us, .net, etc.
-        url_pattern = r'\b\w+\.(com|org|us|net|gov|edu|info|io|to)\b'
-        if re.search(url_pattern, message_text, re.IGNORECASE):
-            has_url = True
-
-    has_dollar = '$' in message_text
-
-    # Check if last line has fewer than 5 words and contains STOP
-    # Find the last non-blank line
-    lines = message_text.strip().split('\n')
-    last_line = None
-    for line in reversed(lines):
-        stripped = line.strip()
-        if stripped:
-            last_line = stripped
-            break
-
-    has_stop = not not (last_line and 'STOP' in last_line.upper())
-
-    return has_url or has_dollar or has_stop
+    return check_political_text(message_text)
 
 
 def get_attachment_file_path(manifest_conn: sqlite3.Connection, relative_path: str) -> Optional[str]:
@@ -457,12 +462,20 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         name_part = re.sub(r'[^\w-]', '', name_part)
 
         # Check if this is a political ad
-        # If there's no message text, try to find text from a nearby message
-        text_for_political_check = message_text
-        if not text_for_political_check:
-            text_for_political_check = get_nearby_message_text(sms_conn, row_id, chat_identifier)
+        # First do quick non-text checks
+        is_political = False
 
-        is_political = is_political_ad(text_for_political_check, is_from_me, is_group_chat, has_name, filename)
+        # Only check if it passes the basic criteria
+        if not is_from_me and not has_name and not is_group_chat:
+            ext = Path(filename).suffix.lower()
+            if ext in ['.gif', '.jpeg', '.jpg', '.png']:
+                # Now check text - fetch nearby message text if needed
+                text_for_political_check = message_text
+                if not text_for_political_check:
+                    text_for_political_check = get_nearby_message_text(sms_conn, row_id, chat_identifier)
+
+                if text_for_political_check:
+                    is_political = check_political_text(text_for_political_check)
 
         # Check if this file exists in camera roll
         is_duplicate = False
