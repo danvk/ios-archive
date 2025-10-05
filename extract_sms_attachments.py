@@ -139,7 +139,7 @@ def is_political_ad(
     if is_group_chat:
         return False
 
-    # Must be GIF or JPEG (not HEIC)
+    # Must be GIF, JPEG, or PNG (not HEIC)
     ext = Path(filename).suffix.lower()
     if ext not in ['.gif', '.jpeg', '.jpg', '.png']:
         return False
@@ -148,8 +148,20 @@ def is_political_ad(
     if not message_text:
         return False
 
-    # Check for URL
-    if not ('http://' in message_text or 'https://' in message_text):
+    # Check for URL - look for common patterns:
+    # - http:// or https://
+    # - domain pattern like example.com/path or example.us/path
+    has_url = False
+    if 'http://' in message_text or 'https://' in message_text:
+        has_url = True
+    else:
+        # Look for domain-like patterns: word.tld/something or word.tld
+        # Match common TLDs like .com, .org, .us, .net, etc.
+        url_pattern = r'\b\w+\.(com|org|us|net|gov|edu|info|io)\b'
+        if re.search(url_pattern, message_text, re.IGNORECASE):
+            has_url = True
+
+    if not has_url:
         return False
 
     # Check last line for $ or STOP
