@@ -119,6 +119,45 @@ def get_message_text(sms_conn: sqlite3.Connection, attachment_rowid: int) -> Opt
     return result[0] if result else None
 
 
+def get_nearby_message_text(sms_conn: sqlite3.Connection, attachment_rowid: int, chat_identifier: str) -> Optional[str]:
+    """Get message text from a nearby message in the same chat if the attachment message has no text."""
+    cursor = sms_conn.cursor()
+
+    # First get the message_id and date for this attachment
+    cursor.execute("""
+        SELECT m.ROWID, m.date
+        FROM message m
+        JOIN message_attachment_join maj ON m.ROWID = maj.message_id
+        WHERE maj.attachment_id = ?
+        LIMIT 1
+    """, (attachment_rowid,))
+
+    result = cursor.fetchone()
+    if not result:
+        return None
+
+    message_id, message_date = result
+
+    # Look for messages from the same chat (same handle/phone number) near this date
+    # Try messages within 1 minute (60 seconds in iOS timestamp units)
+    cursor.execute("""
+        SELECT m.text
+        FROM message m
+        JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
+        JOIN chat c ON cmj.chat_id = c.ROWID
+        WHERE c.chat_identifier = ?
+            AND m.text IS NOT NULL
+            AND m.text != ''
+            AND ABS(m.date - ?) < 60
+            AND m.ROWID != ?
+        ORDER BY ABS(m.date - ?)
+        LIMIT 1
+    """, (chat_identifier, message_date, message_id, message_date))
+
+    result = cursor.fetchone()
+    return result[0] if result else None
+
+
 def is_political_ad(
     message_text: Optional[str],
     is_from_me: bool,
@@ -418,7 +457,12 @@ def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample
         name_part = re.sub(r'[^\w-]', '', name_part)
 
         # Check if this is a political ad
-        is_political = is_political_ad(message_text, is_from_me, is_group_chat, has_name, filename)
+        # If there's no message text, try to find text from a nearby message
+        text_for_political_check = message_text
+        if not text_for_political_check:
+            text_for_political_check = get_nearby_message_text(sms_conn, row_id, chat_identifier)
+
+        is_political = is_political_ad(text_for_political_check, is_from_me, is_group_chat, has_name, filename)
 
         # Check if this file exists in camera roll
         is_duplicate = False
