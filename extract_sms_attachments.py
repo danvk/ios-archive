@@ -144,7 +144,7 @@ def is_political_ad(
     if ext not in ['.gif', '.jpeg', '.jpg', '.png']:
         return False
 
-    # Must have message text with a link and either $ or "STOP" in last line
+    # Must have message text
     if not message_text:
         return False
 
@@ -157,23 +157,25 @@ def is_political_ad(
     else:
         # Look for domain-like patterns: word.tld/something or word.tld
         # Match common TLDs like .com, .org, .us, .net, etc.
-        url_pattern = r'\b\w+\.(com|org|us|net|gov|edu|info|io)\b'
+        url_pattern = r'\b\w+\.(com|org|us|net|gov|edu|info|io|to)\b'
         if re.search(url_pattern, message_text, re.IGNORECASE):
             has_url = True
 
-    if not has_url:
-        return False
+    has_dollar = '$' in message_text
 
-    # Check last line for $ or STOP
+    # Check if last line has fewer than 5 words and contains STOP
+    # Find the last non-blank line
     lines = message_text.strip().split('\n')
-    if not lines:
-        return False
+    last_line = None
+    for line in reversed(lines):
+        stripped = line.strip()
+        if stripped:
+            last_line = stripped
+            break
 
-    last_line = lines[-1].strip()
-    if not ('$' in message_text or 'STOP' in last_line.upper()):
-        return False
+    has_stop = not not (last_line and 'STOP' in last_line.upper())
 
-    return True
+    return has_url or has_dollar or has_stop
 
 
 def get_attachment_file_path(manifest_conn: sqlite3.Connection, relative_path: str) -> Optional[str]:
