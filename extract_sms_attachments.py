@@ -3,8 +3,6 @@
 
 import hashlib
 import json
-import os
-import random
 import re
 import shutil
 import sqlite3
@@ -184,18 +182,44 @@ def files_are_identical(path1: Path, path2: Path) -> bool:
     return get_checksum(path1) == get_checksum(path2)
 
 
+def find_database_path(manifest_conn: sqlite3.Connection, relative_path: str) -> Optional[str]:
+    """Find the file ID for a database by its relative path."""
+    cursor = manifest_conn.cursor()
+    cursor.execute("""
+        SELECT fileID
+        FROM Files
+        WHERE relativePath = ?
+    """, (relative_path,))
+
+    result = cursor.fetchone()
+    if result:
+        file_id = result[0]
+        return f"{file_id[:2]}/{file_id}"
+    return None
+
+
 def extract_attachments(archive_dir: str, output_dir: str, log_file: str, sample_size: Optional[int] = None):
     """Extract SMS attachments from iOS backup."""
     archive_path = Path(archive_dir)
     output_path = Path(output_dir)
 
-    # Database paths
+    # Open Manifest.db first to find other databases
     manifest_db_path = archive_path / "Manifest.db"
-    sms_db_path = archive_path / "3d" / "3d0d7e5fb2ce288813306e4d4636395e047a3d28"
-    addressbook_db_path = archive_path / "31" / "31bb7ba8914766d4ba40d6dfb6113c8b614be442"
+    manifest_conn = sqlite3.connect(manifest_db_path)
+
+    # Find SMS and AddressBook database paths from Manifest
+    sms_db_file = find_database_path(manifest_conn, "Library/SMS/sms.db")
+    addressbook_db_file = find_database_path(manifest_conn, "Library/AddressBook/AddressBook.sqlitedb")
+
+    if not sms_db_file:
+        raise FileNotFoundError("Could not find sms.db in Manifest")
+    if not addressbook_db_file:
+        raise FileNotFoundError("Could not find AddressBook.sqlitedb in Manifest")
 
     # Open database connections
-    manifest_conn = sqlite3.connect(manifest_db_path)
+    sms_db_path = archive_path / sms_db_file
+    addressbook_db_path = archive_path / addressbook_db_file
+
     sms_conn = sqlite3.connect(sms_db_path)
     addressbook_conn = sqlite3.connect(addressbook_db_path)
 
