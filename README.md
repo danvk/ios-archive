@@ -1,6 +1,26 @@
 # iOS Message Attachment Extractor
 
-Extract message attachments from an iOS backup.
+If your iPhone is running low on storage, iOS will suggest deleting large SMS attachments
+to free up space. What's less clear is how you can offload these attachments to some other
+storage medium. They're not accessible to other apps like Google Photos.
+
+If you plug your iPhone into a computer and make a backup, your SMS attachments _are_ in
+the backup, though they are hard to find. This program extracts them so that you can back
+them up wherever you like and safely delete them from your phone.
+
+Usage:
+
+```
+uv run extract_sms_attachments.py --archive ~/Library/Application\ Support/MobileSync/Backup/*
+```
+
+This will extract all your SMS attachments, grouped by month, into an `extracted` folder.
+The file name contains the date and the sender/recipient. More information about each message
+is available in the `extraction.ndjson` log file.
+
+- Use `--sample NNN` to extract a random sample of attachments.
+- Attachments that are also in your camera roll are dropped.
+- Received attachments from unknown numbers are dropped. At least for me, these are almost always political ads. (This behavior can be controlled with `--political`.)
 
 ## Backup structure
 
