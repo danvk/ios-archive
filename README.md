@@ -22,6 +22,20 @@ is available in the `extraction.ndjson` log file.
 - Attachments that are also in your camera roll are dropped.
 - Received attachments from unknown numbers are dropped. At least for me, these are almost always political ads. (This behavior can be controlled with `--political`.)
 
+The file names will look something like `2021-06-03-unknown-smith-rec-IMG_3339.jpeg`:
+
+- `2021-06-03`: the date the message was sent or received
+- `unknown-smith`: last name - first name or organization.
+- `rec`: This photo was received (the alternative is `sent`).
+- `IMG_3339.jpeg`: the file name of the original message attachment.
+
+The `extraction.ndjson` file contains more information about the photo, including the text of the message it was attached to. Use `grep` to see additional information for one photo:
+
+```bash
+$ grep 2021-06-03-unknown-smith-rec-IMG_3339.jpeg extraction.ndjson
+{"attachment_filename": "IMG_3339.jpeg", "message_text": "...", "matched_names": [{"phone": "...", "first": "...", "last": "..."}], "output_filename": "extracted/2021-06/2021-06-03-unknown-smith-rec-IMG_3339.jpeg extraction.ndjson", "skipped": false, "political": false}
+```
+
 ## Backup structure
 
 An iOS backup is a flat list of files. The file names in the archive folder are
